@@ -102,8 +102,21 @@ func (e *Engine) ServeHTTP(w netHTTP.ResponseWriter, r *netHTTP.Request) {
 		ApplySecurityHeadersWithNonce(w, r, e.SecurityHeadersConfig, cspNonce)
 	}
 
-	// Enforce request body size limit (SEC-09 / D46)
+	// Enforce request body size limit (SEC-09 / D46), honoring per-route WithBodyLimit overrides.
 	maxBody := maxRequestBodySize()
+	if e.Router != nil {
+		lookupMethod := r.Method
+		if r.Method == netHTTP.MethodPost {
+			if hdr := strings.ToUpper(strings.TrimSpace(r.Header.Get("X-HTTP-Method-Override"))); hdr == netHTTP.MethodPut || hdr == netHTTP.MethodPatch || hdr == netHTTP.MethodDelete {
+				lookupMethod = hdr
+			} else if q := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("_method"))); q == netHTTP.MethodPut || q == netHTTP.MethodPatch || q == netHTTP.MethodDelete {
+				lookupMethod = q
+			}
+		}
+		if matchedRoute, _ := e.Router.Match(lookupMethod, r.URL.Path); matchedRoute != nil && matchedRoute.MaxBodyBytes() > 0 {
+			maxBody = matchedRoute.MaxBodyBytes()
+		}
+	}
 	// D46: Reject oversized requests immediately by Content-Length before reading a single byte.
 	if r.ContentLength > maxBody {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

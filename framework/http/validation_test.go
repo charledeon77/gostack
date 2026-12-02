@@ -33,6 +33,14 @@ Implementation:
 package http
 
 import (
+	"bytes"
+	"encoding/json"
+	"mime/multipart"
+	netHTTP "net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -227,5 +235,185 @@ func TestRules_PassAll(t *testing.T) {
 
 	if len(errs) != 0 {
 		t.Errorf("expected no errors, got: %v", errs)
+	}
+}
+
+type multiFormatSignupReq struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+	Age      int    `json:"age"`
+}
+
+func (r *multiFormatSignupReq) Validate() map[string]string {
+	errs := Rules(r, RuleSet{
+		"Email":    {Required, IsEmail},
+		"Password": {Required, MinLength(8)},
+	})
+	if r.Age < 18 {
+		errs["Age"] = "Age must be at least 18"
+	}
+	return errs
+}
+
+func TestValidateRequest_ContentTypes(t *testing.T) {
+	mw := ValidateRequest(multiFormatSignupReq{})
+
+	makeMultipart := func(fields map[string]string) (string, *bytes.Buffer) {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		for k, v := range fields {
+			if err := w.WriteField(k, v); err != nil {
+				t.Fatalf("WriteField(%q): %v", k, err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatalf("multipart close: %v", err)
+		}
+		return w.FormDataContentType(), &buf
+	}
+
+	wantInvalidErrors := map[string]string{
+		"Email":    "Email must be a valid email address",
+		"Password": "Password must be at least 8 characters",
+		"Age":      "Age must be at least 18",
+	}
+
+	mpInvalidCT, mpInvalidBody := makeMultipart(map[string]string{
+		"email":    "not-an-email",
+		"password": "short",
+		"age":      "15",
+	})
+	invalidForm := url.Values{
+		"email":    {"not-an-email"},
+		"password": {"short"},
+		"age":      {"15"},
+	}.Encode()
+
+	invalidCases := []struct {
+		name        string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "json",
+			contentType: "application/json",
+			body:        `{"email":"not-an-email","password":"short","age":15}`,
+		},
+		{
+			name:        "urlencoded",
+			contentType: "application/x-www-form-urlencoded",
+			body:        invalidForm,
+		},
+		{
+			name:        "multipart",
+			contentType: mpInvalidCT,
+			body:        mpInvalidBody.String(),
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run("invalid_"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(netHTTP.MethodPost, "/signup", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			rec := httptest.NewRecorder()
+			ctx := &Context{Writer: rec, Request: req}
+
+			nextCalled := false
+			err := mw(ctx, func(c *Context) error {
+				nextCalled = true
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("unexpected middleware error: %v", err)
+			}
+			if nextCalled {
+				t.Fatal("expected next handler not to be called on 422")
+			}
+			if rec.Code != netHTTP.StatusUnprocessableEntity {
+				t.Fatalf("expected 422, got %d (%s)", rec.Code, rec.Body.String())
+			}
+
+			var resp struct {
+				Errors map[string]string `json:"errors"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal 422 response: %v", err)
+			}
+			if !reflect.DeepEqual(resp.Errors, wantInvalidErrors) {
+				t.Fatalf("errors mismatch:\n got: %#v\nwant: %#v", resp.Errors, wantInvalidErrors)
+			}
+		})
+	}
+
+	mpValidCT, mpValidBody := makeMultipart(map[string]string{
+		"email":    "alice@example.com",
+		"password": "supersecret",
+		"age":      "25",
+	})
+	validForm := url.Values{
+		"email":    {"alice@example.com"},
+		"password": {"supersecret"},
+		"age":      {"25"},
+	}.Encode()
+
+	validCases := []struct {
+		name        string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "json",
+			contentType: "application/json",
+			body:        `{"email":"alice@example.com","password":"supersecret","age":25}`,
+		},
+		{
+			name:        "urlencoded",
+			contentType: "application/x-www-form-urlencoded",
+			body:        validForm,
+		},
+		{
+			name:        "multipart",
+			contentType: mpValidCT,
+			body:        mpValidBody.String(),
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run("valid_"+tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(netHTTP.MethodPost, "/signup", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			rec := httptest.NewRecorder()
+			ctx := &Context{Writer: rec, Request: req}
+
+			nextCalled := false
+			err := mw(ctx, func(c *Context) error {
+				nextCalled = true
+				got, ok := c.Get("validated_data").(*multiFormatSignupReq)
+				if !ok || got == nil {
+					t.Fatalf("expected *multiFormatSignupReq in validated_data, got %T", c.Get("validated_data"))
+				}
+				if got.Email != "alice@example.com" || got.Password != "supersecret" || got.Age != 25 {
+					t.Fatalf("unexpected decoded struct: %+v", got)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("unexpected middleware error: %v", err)
+			}
+			if !nextCalled {
+				t.Fatal("expected next handler to be called for valid payload")
+			}
+		})
+	}
+
+	// Unsupported Content-Type -> 415
+	reqUnsupported := httptest.NewRequest(netHTTP.MethodPost, "/signup", strings.NewReader("<xml/>"))
+	reqUnsupported.Header.Set("Content-Type", "application/xml")
+	recUnsupported := httptest.NewRecorder()
+	if err := mw(&Context{Writer: recUnsupported, Request: reqUnsupported}, func(c *Context) error { return nil }); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if recUnsupported.Code != netHTTP.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for unsupported Content-Type, got %d", recUnsupported.Code)
 	}
 }

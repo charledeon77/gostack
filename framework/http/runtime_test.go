@@ -627,4 +627,54 @@ func TestEngine_D44_CSPNoncePipelineAndPanicPage(t *testing.T) {
 	}
 }
 
+func TestEngine_WithBodyLimit(t *testing.T) {
+	t.Setenv("MAX_REQUEST_BODY_SIZE", "")
+
+	router := NewRouter()
+	echoOK := func(ctx *Context) error {
+		_, err := io.ReadAll(ctx.Request.Body)
+		if err != nil {
+			return err
+		}
+		ctx.Writer.WriteHeader(netHTTP.StatusOK)
+		return nil
+	}
+
+	router.Handle("POST", "/default", echoOK)
+	router.Handle("POST", "/small", echoOK).WithBodyLimit(1024)
+	router.Handle("POST", "/upload", echoOK).WithBodyLimit(10 << 20)
+
+	engine := NewEngine(router, nil)
+
+	// 1. 2 KB body: rejected (413) on 1 KB route, accepted (200) on default route
+	twoKB := strings.Repeat("A", 2048)
+
+	wSmall := httptest.NewRecorder()
+	engine.ServeHTTP(wSmall, httptest.NewRequest("POST", "/small", strings.NewReader(twoKB)))
+	if wSmall.Code != netHTTP.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on /small (1 KB limit) for 2 KB body, got %d", wSmall.Code)
+	}
+
+	wDefault2KB := httptest.NewRecorder()
+	engine.ServeHTTP(wDefault2KB, httptest.NewRequest("POST", "/default", strings.NewReader(twoKB)))
+	if wDefault2KB.Code != netHTTP.StatusOK {
+		t.Fatalf("expected 200 on /default (8 MB default) for 2 KB body, got %d", wDefault2KB.Code)
+	}
+
+	// 2. 9 MB body (above 8 MB global default): rejected (413) on /default, accepted (200) on /upload (10 MB limit)
+	nineMB := strings.Repeat("B", 9<<20)
+
+	wDefault9MB := httptest.NewRecorder()
+	engine.ServeHTTP(wDefault9MB, httptest.NewRequest("POST", "/default", strings.NewReader(nineMB)))
+	if wDefault9MB.Code != netHTTP.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on /default for 9 MB body, got %d", wDefault9MB.Code)
+	}
+
+	wUpload9MB := httptest.NewRecorder()
+	engine.ServeHTTP(wUpload9MB, httptest.NewRequest("POST", "/upload", strings.NewReader(nineMB)))
+	if wUpload9MB.Code != netHTTP.StatusOK {
+		t.Fatalf("expected 200 on /upload (10 MB limit) for 9 MB body, got %d", wUpload9MB.Code)
+	}
+}
+
 

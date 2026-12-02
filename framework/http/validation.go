@@ -45,9 +45,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"mime"
 	netHTTP "net/http"
+	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -64,20 +67,16 @@ type Validator interface {
 	Validate() map[string]string
 }
 
-// ValidateRequest returns a Middleware that decodes the JSON request body into req's
-// type, runs its Validate() method, and short-circuits with HTTP 422 on failure.
+// ValidateRequest returns a Middleware that decodes the incoming request payload
+// (JSON, application/x-www-form-urlencoded, or multipart/form-data) into req's
+// struct type, runs its Validate() method, and short-circuits with HTTP 422 on failure.
 //
 // Parameters:
-//   - req: A zero-value instance of the struct representing the expected JSON payload.
+//   - req: A zero-value instance of the struct representing the expected payload.
 //     The struct must implement Validator.
 //
 // On success, the decoded and validated value is stored in the request context under
 // the key "validated_data" for downstream handler retrieval.
-//
-// Implementation note:
-// We capture the reflect.Type at registration time and close over it in the returned
-// middleware function. This is both safe and efficient — reflect.TypeOf is O(1) and
-// avoids the unchecked type assertion from a sync.Map that could panic on a cache miss.
 func ValidateRequest(req any) Middleware {
 	// Capture the concrete type once at middleware construction time.
 	t := reflect.TypeOf(req)
@@ -89,8 +88,8 @@ func ValidateRequest(req any) Middleware {
 		// Allocate a fresh zero-value pointer to the request struct type on each call.
 		input := reflect.New(t).Interface()
 
-		if err := json.NewDecoder(ctx.Request.Body).Decode(input); err != nil {
-			_ = ctx.JSON(netHTTP.StatusBadRequest, map[string]string{"error": "Invalid JSON format"})
+		if status, err := decodeRequestPayload(ctx, input); err != nil {
+			_ = ctx.JSON(status, map[string]string{"error": err.Error()})
 			return nil
 		}
 
@@ -104,6 +103,136 @@ func ValidateRequest(req any) Middleware {
 		ctx.Set("validated_data", input)
 		return next(ctx)
 	}
+}
+
+// decodeRequestPayload decodes JSON, urlencoded form, or multipart form bodies into dst.
+func decodeRequestPayload(ctx *Context, dst any) (int, error) {
+	ct := strings.TrimSpace(ctx.Request.Header.Get("Content-Type"))
+	mediaType := "application/json"
+	if ct != "" {
+		parsed, _, err := mime.ParseMediaType(ct)
+		if err != nil {
+			return netHTTP.StatusBadRequest, fmt.Errorf("Invalid Content-Type header")
+		}
+		mediaType = strings.ToLower(parsed)
+	}
+
+	switch mediaType {
+	case "application/json":
+		if err := json.NewDecoder(ctx.Request.Body).Decode(dst); err != nil {
+			return netHTTP.StatusBadRequest, fmt.Errorf("Invalid JSON format")
+		}
+		return 0, nil
+	case "application/x-www-form-urlencoded", "multipart/form-data":
+		if _, err := ctx.PostErr(""); err != nil {
+			return netHTTP.StatusBadRequest, fmt.Errorf("Invalid form payload: %w", err)
+		}
+		if err := bindFormValues(ctx.Request.PostForm, dst); err != nil {
+			return netHTTP.StatusBadRequest, err
+		}
+		return 0, nil
+	default:
+		return netHTTP.StatusUnsupportedMediaType, fmt.Errorf("Unsupported Content-Type: %s", mediaType)
+	}
+}
+
+// bindFormValues populates exported struct fields in dst from url.Values using `form`,
+// then `json`, then the Go field name.
+func bindFormValues(values url.Values, dst any) error {
+	if len(values) == 0 {
+		return nil
+	}
+	rv := reflect.ValueOf(dst)
+	if rv.Kind() != reflect.Ptr || rv.IsNil() {
+		return fmt.Errorf("validation target must be a non-nil pointer")
+	}
+	rv = rv.Elem()
+	if rv.Kind() != reflect.Struct {
+		return fmt.Errorf("validation target must be a struct")
+	}
+
+	rt := rv.Type()
+	for i := 0; i < rt.NumField(); i++ {
+		sf := rt.Field(i)
+		fv := rv.Field(i)
+		if !fv.CanSet() {
+			continue
+		}
+		key, ok := formFieldKey(sf)
+		if !ok {
+			continue
+		}
+		rawSlice, exists := values[key]
+		if !exists || len(rawSlice) == 0 {
+			continue
+		}
+		if fv.Kind() == reflect.Slice && fv.Type().Elem().Kind() == reflect.String {
+			cp := make([]string, len(rawSlice))
+			copy(cp, rawSlice)
+			fv.Set(reflect.ValueOf(cp))
+			continue
+		}
+		if err := setScalarField(fv, rawSlice[0]); err != nil {
+			return fmt.Errorf("invalid value for field %q: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func formFieldKey(sf reflect.StructField) (string, bool) {
+	for _, tagKey := range []string{"form", "json"} {
+		if raw := sf.Tag.Get(tagKey); raw != "" {
+			name := strings.Split(raw, ",")[0]
+			if name == "-" {
+				return "", false
+			}
+			if name != "" {
+				return name, true
+			}
+		}
+	}
+	return sf.Name, true
+}
+
+func setScalarField(fv reflect.Value, raw string) error {
+	if fv.Kind() == reflect.Ptr {
+		elem := reflect.New(fv.Type().Elem())
+		if err := setScalarField(elem.Elem(), raw); err != nil {
+			return err
+		}
+		fv.Set(elem)
+		return nil
+	}
+
+	switch fv.Kind() {
+	case reflect.String:
+		fv.SetString(raw)
+	case reflect.Bool:
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			return err
+		}
+		fv.SetBool(b)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		n, err := strconv.ParseInt(raw, 10, fv.Type().Bits())
+		if err != nil {
+			return err
+		}
+		fv.SetInt(n)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		n, err := strconv.ParseUint(raw, 10, fv.Type().Bits())
+		if err != nil {
+			return err
+		}
+		fv.SetUint(n)
+	case reflect.Float32, reflect.Float64:
+		f, err := strconv.ParseFloat(raw, fv.Type().Bits())
+		if err != nil {
+			return err
+		}
+		fv.SetFloat(f)
+	}
+	return nil
 }
 
 // ─── Declarative Rule Engine ───────────────────────────────────────────────────

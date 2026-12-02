@@ -30,6 +30,7 @@ type Route struct {
 	rawHandler      func(ctx *Context) error
 	routeMiddleware []Middleware
 	router          *Router
+	maxBodyBytes    int64
 }
 
 func (r *Route) compile() {
@@ -52,6 +53,23 @@ func (r *Route) Name(name string) *Route {
 		r.router.namedRoutes[name] = r
 	}
 	return r
+}
+
+// WithBodyLimit overrides the global MAX_REQUEST_BODY_SIZE limit for this route.
+// Values <= 0 leave the global engine default in effect.
+func (r *Route) WithBodyLimit(bytes int64) *Route {
+	if r != nil {
+		r.maxBodyBytes = bytes
+	}
+	return r
+}
+
+// MaxBodyBytes returns the per-route body size override in bytes (0 if unset).
+func (r *Route) MaxBodyBytes() int64 {
+	if r == nil {
+		return 0
+	}
+	return r.maxBodyBytes
 }
 
 // Router acts as the central traffic controller for the GoStack framework.
