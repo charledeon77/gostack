@@ -114,6 +114,29 @@ func (q *DatabaseQueue) phs(count int) string {
 	return result
 }
 
+// sqlDBProvider is implemented by database adapters (such as *database.SQLAdapter)
+// that expose their underlying *sql.DB connection pool.
+type sqlDBProvider interface {
+	DB() *sql.DB
+}
+
+// NewDatabaseQueueFrom creates a database-backed queue driver from a contract.Database.
+// It returns an error if db is nil, does not expose a *sql.DB via DB() *sql.DB, or has a nil *sql.DB.
+func NewDatabaseQueueFrom(db contract.Database, table, failedTable, queueName string, pollInterval time.Duration) (*DatabaseQueue, error) {
+	if db == nil {
+		return nil, fmt.Errorf("queue: database cannot be nil")
+	}
+	provider, ok := db.(sqlDBProvider)
+	if !ok {
+		return nil, fmt.Errorf("queue: database adapter %T does not expose DB() *sql.DB", db)
+	}
+	raw := provider.DB()
+	if raw == nil {
+		return nil, fmt.Errorf("queue: database adapter returned nil *sql.DB")
+	}
+	return NewDatabaseQueue(raw, table, failedTable, queueName, pollInterval), nil
+}
+
 // NewDatabaseQueue creates a database-backed queue driver.
 // table defaults to "jobs", failedTable defaults to "failed_jobs", queue defaults to "default".
 func NewDatabaseQueue(db *sql.DB, table, failedTable, queueName string, pollInterval time.Duration) *DatabaseQueue {

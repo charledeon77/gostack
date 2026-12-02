@@ -1342,3 +1342,18 @@ func TestQueryBuilderOrWhereGroupPostgres(t *testing.T) {
 		t.Fatalf("Expected 3 bindings, got: %d", len(qb.bindings))
 	}
 }
+
+func TestSQLAdapter_DB(t *testing.T) {
+	var nilAdapter *SQLAdapter
+	if nilAdapter.DB() != nil {
+		t.Fatal("expected nil (*SQLAdapter).DB() to return nil")
+	}
+
+	raw := (&queryCountDB{}).open(t)
+	defer raw.Close()
+
+	adapter := &SQLAdapter{db: raw, driver: "sqlite"}
+	if adapter.DB() != raw {
+		t.Fatalf("expected adapter.DB() to return the underlying *sql.DB")
+	}
+}

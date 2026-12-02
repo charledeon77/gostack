@@ -1,10 +1,15 @@
 package queue
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/charledeon77/gostack-framework/framework/contract"
 )
 
 // mockJob is a simple job used for testing.
@@ -129,4 +134,62 @@ func TestMemoryQueue_Retry(t *testing.T) {
 	}
 
 	q.Close()
+}
+
+type mockQueueContractDB struct {
+	raw *sql.DB
+}
+
+func (m *mockQueueContractDB) Connect() error                                                   { return nil }
+func (m *mockQueueContractDB) Query(string, ...any) (any, error)                                { return nil, nil }
+func (m *mockQueueContractDB) QueryContext(context.Context, string, ...any) (any, error)        { return nil, nil }
+func (m *mockQueueContractDB) Exec(string, ...any) error                                        { return nil }
+func (m *mockQueueContractDB) ExecContext(context.Context, string, ...any) error                { return nil }
+func (m *mockQueueContractDB) BeginTx() (contract.Tx, error)                                    { return nil, nil }
+func (m *mockQueueContractDB) Driver() string                                                   { return "sqlite" }
+func (m *mockQueueContractDB) Close() error                                                     { return nil }
+
+type mockQueueContractDBWithSQL struct {
+	mockQueueContractDB
+}
+
+func (m *mockQueueContractDBWithSQL) DB() *sql.DB { return m.raw }
+
+type stubQueueDriver struct{}
+
+func (d *stubQueueDriver) Open(_ string) (driver.Conn, error) { return nil, errors.New("stub") }
+
+func TestNewDatabaseQueueFrom(t *testing.T) {
+	if _, err := NewDatabaseQueueFrom(nil, "", "", "", 0); err == nil {
+		t.Fatal("expected error for nil contract.Database")
+	}
+
+	var unsupported contract.Database = &mockQueueContractDB{}
+	if _, err := NewDatabaseQueueFrom(unsupported, "", "", "", 0); err == nil {
+		t.Fatal("expected error for contract.Database without DB() *sql.DB")
+	}
+
+	var nilRaw contract.Database = &mockQueueContractDBWithSQL{}
+	if _, err := NewDatabaseQueueFrom(nilRaw, "", "", "", 0); err == nil {
+		t.Fatal("expected error for contract.Database returning nil *sql.DB")
+	}
+
+	driverName := "stub_queue_driver_" + t.Name()
+	sql.Register(driverName, &stubQueueDriver{})
+	rawDB, err := sql.Open(driverName, "")
+	if err != nil {
+		t.Fatalf("sql.Open failed: %v", err)
+	}
+	defer rawDB.Close()
+
+	var db contract.Database = &mockQueueContractDBWithSQL{
+		mockQueueContractDB: mockQueueContractDB{raw: rawDB},
+	}
+	q, err := NewDatabaseQueueFrom(db, "jobs", "failed_jobs", "emails", time.Second)
+	if err != nil {
+		t.Fatalf("unexpected error constructing DatabaseQueue from contract.Database: %v", err)
+	}
+	if q == nil {
+		t.Fatal("expected non-nil *DatabaseQueue")
+	}
 }

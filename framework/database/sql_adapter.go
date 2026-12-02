@@ -161,7 +161,16 @@ func (a *SQLAdapter) BeginTx() (contract.Tx, error) {
 	return &SQLTx{tx: tx}, nil
 }
 
-// Driver returns the database driver identifier name.
+// DB returns the underlying *sql.DB connection pool for callers (such as
+// queue.NewDatabaseQueue) that require direct *sql.DB access.
+func (a *SQLAdapter) DB() *sql.DB {
+	if a == nil {
+		return nil
+	}
+	return a.db
+}
+
+// Driver returns the database driver name configured for this adapter.
 func (a *SQLAdapter) Driver() string {
 	if a == nil {
 		return ""
