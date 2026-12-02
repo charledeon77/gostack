@@ -321,7 +321,7 @@ GoStack was designed with a simple belief: **building web apps should feel like 
 
 ## 🛡️ Production Ready Assurance
 
-Over a rigorous release cadence (*culminating in current version **`v1.0.23`** released 22 November 2026*), **GoStack** has matured into an enterprise-grade, hardened, and battle-tested fullstack framework.
+Over a rigorous release cadence (*culminating in current version **`v1.0.31`** released 2 December 2026*), **GoStack** has matured into an enterprise-grade, hardened, and battle-tested fullstack framework.
 
 Below is an overview of GoStack's production architecture, security engineering, and extension ecosystem.
 
@@ -337,6 +337,21 @@ Every major framework layer is co-developed, branded, and unified via the dynami
 ### 2. Crucial Production-Grade Hardening & Security Features
 GoStack features an extensive, defense-in-depth security and stability foundation (*detailed in* **`CHANGELOG.md`**):
 
+*   **Postgres Queue Dialect, Embedded i18n, CORS & CLI Upgrade (`v1.0.31`)**:
+    *   **Postgres `DatabaseQueue` Placeholders**: `NewDatabaseQueueFrom` preserves `db.Driver()` and `isPostgres()` recognizes `*pq.driver` / `*stdlib.driver` so PostgreSQL queries emit `$1, $2, ...` instead of `?`.
+    *   **Embedded `fs.FS` Translations (`NewTranslatorFS`)**: Loads custom translations directly from `embed.FS` or any `io/fs.FS` without unpacking to disk.
+    *   **Native GoStack CORS & `Vary: Origin`**: Added `cors.GoStackMiddleware` alongside `cors.Middleware`, setting `Vary: Origin` on CORS responses.
+    *   **Self-Upgrading `gost` CLI**: Fixed `gost upgrade` / `gost update` to target `@latest` (or an explicit version) instead of reinstalling the current binary's version.
+*   **Multi-Format Validation, CLDR Plurals & Per-Route Body Limits (`v1.0.30`)**:
+    *   **Multi-Format `ValidateRequest`**: Dispatches on `Content-Type` to decode `application/json`, `application/x-www-form-urlencoded`, and `multipart/form-data` into the same `Validator` pipeline.
+    *   **Unicode CLDR Plurals & Fail-Closed i18n**: `TransChoice` uses `golang.org/x/text/feature/plural` (plus `pcm` support) with configurable `SetDefaultLocale`; `NewTranslator` fails closed on missing directories, broken JSON (reporting file + line), and underscore locale filenames.
+    *   **Per-Route Body Limits (`Route.WithBodyLimit`)**: Allows individual upload routes to override the global 8 MB / `MAX_REQUEST_BODY_SIZE` ceiling without exposing the rest of the application.
+*   **Database Queue Contract Bridge (`v1.0.29`)**:
+    *   **`(*SQLAdapter).DB()` & `NewDatabaseQueueFrom`**: Exposes underlying `*sql.DB` pool access and constructs `DatabaseQueue` directly from `contract.Database`.
+*   **Audit Hardening, Streaming Contracts & Filter Manifests (`v1.0.24` – `v1.0.28`)**:
+    *   **Bounded HTTP & Streaming Contracts**: `statusCapture` forwards `Flusher`, `Hijacker`, `Pusher`, and `ReaderFrom` (WebSocket `101` + SSE); bounded request limits (`413`/`400`) execute before routing and auth; `_method` multipart peeks never drain file parts.
+    *   **Durable Queues & Fail-Closed Auth/Mail**: Corrupt/unhydratable jobs move to `failed_jobs`, Redis delayed `ZRem` runs after `LPush`, sessions/CSRF/mail headers fail closed, and `UpdateModel` persists `BeforeSave` mutations inside transactions.
+    *   **Tempose Filter Validation & `gostack.filters`**: `| required` and unknown filters are validated at compile time, with `gostack.filters` manifest loading and deduplicated `component:line` CLI warnings.
 *   **Vault Zero-Memory Object Streaming (`v1.0.23`)**:
     *   **`PutStream(path, io.Reader)`**: Streams file uploads directly to local disk or S3-compatible object storage (AWS S3, Backblaze B2, Cloudflare R2, MinIO) in 32 KB chunks via `io.Copy`. Server RAM cost for a 50 MB upload is ~32 KB (the active buffer), not 50 MB.
     *   **`GetStream(path) io.ReadCloser`**: Returns a live read stream — `*os.File` for local storage, `s3.GetObjectOutput.Body` for S3 — allowing response writers to pipe bytes directly to the client with zero intermediate heap allocation.

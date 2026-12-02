@@ -18,8 +18,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,20 +45,35 @@ type FileTranslator struct {
 
 var _ contract.Translator = (*FileTranslator)(nil)
 
-// NewTranslator constructs and loads a FileTranslator instance.
+// NewTranslator constructs and loads a FileTranslator instance from an optional disk directory.
 // Both core dictionaries and any configured customDir are fail-closed: missing
 // directories, invalid locale filenames, or malformed JSON files return an error.
 func NewTranslator(customDir string) (*FileTranslator, error) {
+	if customDir == "" {
+		return NewTranslatorFS(nil, "")
+	}
+	if _, err := os.Stat(customDir); err != nil {
+		return nil, fmt.Errorf("transios: failed reading translations directory %q: %w", customDir, err)
+	}
+	return NewTranslatorFS(os.DirFS(customDir), ".")
+}
+
+// NewTranslatorFS constructs and loads a FileTranslator instance using an fs.FS
+// (such as embed.FS or os.DirFS) for custom translation files under dir.
+// If customFS is nil, only the embedded core dictionaries are loaded.
+func NewTranslatorFS(customFS fs.FS, dir string) (*FileTranslator, error) {
 	t := &FileTranslator{
 		dict:          make(map[string]map[string]string),
-		customDir:     customDir,
 		defaultLocale: "en",
 	}
 	if err := t.loadCore(); err != nil {
 		return nil, fmt.Errorf("transios: failed loading core translations: %w", err)
 	}
-	if customDir != "" {
-		if err := t.loadCustom(); err != nil {
+	if customFS != nil {
+		if dir == "" {
+			dir = "."
+		}
+		if err := t.loadCustomFS(customFS, dir); err != nil {
 			return nil, err
 		}
 	}
@@ -117,11 +133,11 @@ func (t *FileTranslator) loadCore() error {
 	return nil
 }
 
-// loadCustom reads and merges custom local JSON translations overriding the core translations.
-func (t *FileTranslator) loadCustom() error {
-	files, err := os.ReadDir(t.customDir)
+// loadCustomFS reads and merges custom JSON translations from fsys under dir.
+func (t *FileTranslator) loadCustomFS(fsys fs.FS, dir string) error {
+	files, err := fs.ReadDir(fsys, dir)
 	if err != nil {
-		return fmt.Errorf("transios: failed reading translations directory %q: %w", t.customDir, err)
+		return fmt.Errorf("transios: failed reading translations directory %q: %w", dir, err)
 	}
 	for _, f := range files {
 		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
@@ -131,7 +147,11 @@ func (t *FileTranslator) loadCustom() error {
 		if err := validateLocaleFilename(f.Name(), locale); err != nil {
 			return err
 		}
-		data, err := os.ReadFile(filepath.Join(t.customDir, f.Name()))
+		filePath := f.Name()
+		if dir != "." {
+			filePath = path.Join(dir, f.Name())
+		}
+		data, err := fs.ReadFile(fsys, filePath)
 		if err != nil {
 			return fmt.Errorf("transios: failed reading custom translation %s: %w", f.Name(), err)
 		}

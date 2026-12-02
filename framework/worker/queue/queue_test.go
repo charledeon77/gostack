@@ -192,4 +192,45 @@ func TestNewDatabaseQueueFrom(t *testing.T) {
 	if q == nil {
 		t.Fatal("expected non-nil *DatabaseQueue")
 	}
+	if q.ph(1) != "?" {
+		t.Fatalf("expected sqlite driver to use '?' placeholder, got %q", q.ph(1))
+	}
+
+	// Postgres driver name via contract.Database.Driver() must emit $1, $2, ...
+	var pgDB contract.Database = &mockQueuePostgresDB{raw: rawDB}
+	pgQueue, err := NewDatabaseQueueFrom(pgDB, "jobs", "failed_jobs", "emails", time.Second)
+	if err != nil {
+		t.Fatalf("NewDatabaseQueueFrom(postgres) failed: %v", err)
+	}
+	if got := pgQueue.phs(3); got != "$1, $2, $3" {
+		t.Fatalf("expected postgres placeholders '$1, $2, $3', got %q", got)
+	}
+
+	// Direct NewDatabaseQueue with lib/pq or pgx/stdlib driver type names must also emit $1
+	for _, drvType := range []string{"*pq.driver", "*stdlib.driver"} {
+		qDirect := &DatabaseQueue{driver: drvType}
+		if got := qDirect.ph(1); got != "$1" {
+			t.Fatalf("driver type %q: expected '$1', got %q", drvType, got)
+		}
+	}
+	for _, drvType := range []string{"mysql", "sqlite", "*mysql.MySQLDriver"} {
+		qOther := &DatabaseQueue{driver: drvType}
+		if got := qOther.ph(1); got != "?" {
+			t.Fatalf("non-postgres driver %q: expected '?', got %q", drvType, got)
+		}
+	}
 }
+
+type mockQueuePostgresDB struct {
+	raw *sql.DB
+}
+
+func (m *mockQueuePostgresDB) Connect() error                                            { return nil }
+func (m *mockQueuePostgresDB) Query(string, ...any) (any, error)                         { return nil, nil }
+func (m *mockQueuePostgresDB) QueryContext(context.Context, string, ...any) (any, error) { return nil, nil }
+func (m *mockQueuePostgresDB) Exec(string, ...any) error                                 { return nil }
+func (m *mockQueuePostgresDB) ExecContext(context.Context, string, ...any) error         { return nil }
+func (m *mockQueuePostgresDB) BeginTx() (contract.Tx, error)                             { return nil, nil }
+func (m *mockQueuePostgresDB) Driver() string                                            { return "postgres" }
+func (m *mockQueuePostgresDB) Close() error                                              { return nil }
+func (m *mockQueuePostgresDB) DB() *sql.DB                                               { return m.raw }

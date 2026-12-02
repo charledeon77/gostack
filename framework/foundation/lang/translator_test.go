@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestTranslator_EmbedFallback(t *testing.T) {
@@ -179,5 +180,23 @@ func TestTranslator_FailClosedCustomDir(t *testing.T) {
 	_, err := NewTranslator(badNameDir)
 	if err == nil || !strings.Contains(err.Error(), "pt_BR.json") || !strings.Contains(err.Error(), "pt-BR.json") {
 		t.Fatalf("expected error naming pt_BR.json and pt-BR.json, got: %v", err)
+	}
+}
+
+func TestTranslator_EmbeddedFS(t *testing.T) {
+	memFS := fstest.MapFS{
+		"locales/en.json": {Data: []byte(`{"auth.failed": "Embedded English override", "mail.sent": "Sent to :to"}`)},
+		"locales/fr.json": {Data: []byte(`{"mail.sent": "Envoyé à :to"}`)},
+	}
+
+	tr, err := NewTranslatorFS(memFS, "locales")
+	if err != nil {
+		t.Fatalf("NewTranslatorFS failed: %v", err)
+	}
+	if got := tr.Trans("en", "auth.failed", nil); got != "Embedded English override" {
+		t.Errorf("expected embedded override, got %q", got)
+	}
+	if got := tr.Trans("fr", "mail.sent", map[string]string{"to": "alice"}); got != "Envoyé à alice" {
+		t.Errorf("expected French embedded string, got %q", got)
 	}
 }

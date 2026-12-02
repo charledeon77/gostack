@@ -86,7 +86,8 @@ type DatabaseQueue struct {
 func (q *DatabaseQueue) isPostgres() bool {
 	d := q.driver
 	return d == "postgres" || d == "postgresql" || d == "cockroach" || d == "cockroachdb" ||
-		d == "pgx" || strings.Contains(d, "postgres") || strings.Contains(d, "cockroach")
+		d == "pgx" || d == "*stdlib.driver" || strings.Contains(d, "postgres") ||
+		strings.Contains(d, "cockroach") || strings.Contains(d, "pq.")
 }
 
 // ph returns numbered Postgres-style placeholders ($1, $2, …) or anonymous ?
@@ -134,7 +135,11 @@ func NewDatabaseQueueFrom(db contract.Database, table, failedTable, queueName st
 	if raw == nil {
 		return nil, fmt.Errorf("queue: database adapter returned nil *sql.DB")
 	}
-	return NewDatabaseQueue(raw, table, failedTable, queueName, pollInterval), nil
+	q := NewDatabaseQueue(raw, table, failedTable, queueName, pollInterval)
+	if drv := strings.ToLower(strings.TrimSpace(db.Driver())); drv != "" {
+		q.driver = drv
+	}
+	return q, nil
 }
 
 // NewDatabaseQueue creates a database-backed queue driver.

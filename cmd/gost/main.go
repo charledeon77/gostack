@@ -48,6 +48,23 @@ func getVersion() string {
 	return FallbackVersion
 }
 
+// upgradeTargetPackage returns the `go install` target for `gost upgrade`/`gost update`.
+// It defaults to @latest so upgrading never pins to the currently running binary version,
+// and accepts an optional explicit version argument (e.g. "v1.0.30" or "1.0.30").
+func upgradeTargetPackage(args []string) string {
+	const basePkg = "github.com/charledeon77/gostack-framework/cmd/gost"
+	if len(args) > 0 {
+		ver := strings.TrimSpace(args[0])
+		if ver != "" && !strings.HasPrefix(ver, "-") {
+			if ver != "latest" && !strings.HasPrefix(ver, "v") {
+				ver = "v" + ver
+			}
+			return basePkg + "@" + ver
+		}
+	}
+	return basePkg + "@latest"
+}
+
 func main() {
 	args := os.Args[1:]
 
@@ -90,15 +107,7 @@ func main() {
 	// Handle upgrade command — works from anywhere, updates the global CLI.
 	if commandName == "upgrade" || commandName == "update" {
 		fmt.Println("\033[1;36m⚙ Checking for GoStack updates...\033[0m")
-		// F-267: Normalize version string and pin to release tag or fallback to latest
-		ver := getVersion()
-		targetPkg := "github.com/charledeon77/gostack-framework/cmd/gost@latest"
-		if ver != "" && ver != "dev" && ver != "(devel)" {
-			if !strings.HasPrefix(ver, "v") {
-				ver = "v" + ver
-			}
-			targetPkg = "github.com/charledeon77/gostack-framework/cmd/gost@" + ver
-		}
+		targetPkg := upgradeTargetPackage(os.Args[2:])
 		updateCmd := exec.Command("go", "install", targetPkg)
 		updateCmd.Stdout = os.Stdout
 		updateCmd.Stderr = os.Stderr
